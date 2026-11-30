@@ -147,6 +147,17 @@ async function searchProducts(env, term, limit = 5, location) {
   const b = await kget(env, "/products?" + q);
   return { location_id: loc || null, results: (b.data || []).map(shape) };
 }
+// Batch search for building the product map. Cloudflare's free plan allows 50 outbound calls per request, so cap at 40 terms.
+async function searchMany(env, terms, limit = 3, location) {
+  terms = (terms || []).map(String).filter(t => t.trim().length >= 3).slice(0, 40);
+  const out = {};
+  for (let i = 0; i < terms.length; i += 6) {
+    const chunk = terms.slice(i, i + 6);
+    const res = await Promise.all(chunk.map(t => searchProducts(env, t, Math.min(limit, 5), location).catch(e => ({ error: String(e.message || e) }))));
+    chunk.forEach((t, j) => { out[t] = res[j].error ? { error: res[j].error } : res[j].results; });
+  }
+  return { location_id: location || env.LOCATION_ID || null, results: out };
+}
 async function getProducts(env, ids, location) {
   const loc = location || env.LOCATION_ID;
   ids = ids.slice(0, 50);
@@ -172,12 +183,13 @@ async function addToCart(env, items, url) {
   const tok = await userToken(env);
   if (!tok) return { error: "Not signed in to Kroger.", code: 401, needs_login: true, login_url: url ? `${url.origin}/login` : null };
   const added = [], missing = [], send = [];
+  let searches = 0; // stay under Cloudflare's 50 outbound calls per request
   for (const it of items.slice(0, 60)) {
     const qty = Math.max(1, Math.min(20, +it.quantity || 1));
     let upc = it.upc, label = it.name || it.term || upc, guess = null;
     if (!upc) {
       const term = it.term || it.name || "";
-      const r = term.length >= 3 ? await searchProducts(env, term, 1) : { results: [] };
+      const r = term.length >= 3 && searches++ < 40 ? await searchProducts(env, term, 1) : { results: [] };
       const p = (r.results || [])[0];
       if (!p) { missing.push(label); continue; }
       upc = p.upc; guess = `${p.brand} ${p.name}`.trim() + (p.size ? ` (${p.size})` : "");
@@ -203,6 +215,8 @@ async function addToCart(env, items, url) {
 const TOOLS = [
   { name: "kroger_search_products", description: "Search Kroger products at Daniel's store. Returns productId, UPC, brand, size, regular price, sale price and aisle.",
     inputSchema: { type: "object", properties: { term: { type: "string", description: "What to search for, e.g. 'nonfat cottage cheese'" }, limit: { type: "integer", minimum: 1, maximum: 20 }, location_id: { type: "string" } }, required: ["term"] } },
+  { name: "kroger_search_many", description: "Search up to 40 terms at once (top matches each). Use this to build or refresh the guide-food to Kroger product map in kroger.js.",
+    inputSchema: { type: "object", properties: { terms: { type: "array", items: { type: "string" }, maxItems: 40 }, limit: { type: "integer", minimum: 1, maximum: 5 }, location_id: { type: "string" } }, required: ["terms"] } },
   { name: "kroger_get_products", description: "Current price, sale price and aisle for known Kroger product ids (from the product map).",
     inputSchema: { type: "object", properties: { product_ids: { type: "array", items: { type: "string" } }, location_id: { type: "string" } }, required: ["product_ids"] } },
   { name: "kroger_add_to_cart", description: "Add items to Daniel's Kroger cart. Give a UPC when known; otherwise a search term and the top match is used. Kroger cannot read or remove cart items, so only call this when Daniel asked for items to be added.",
@@ -241,6 +255,7 @@ async function mcpOne(m, env, url) {
       let out;
       try {
         if (p.name === "kroger_search_products") out = await searchProducts(env, a.term || "", a.limit || 5, a.location_id);
+        else if (p.name === "kroger_search_many") out = await searchMany(env, a.terms || [], a.limit || 3, a.location_id);
         else if (p.name === "kroger_get_products") out = await getProducts(env, a.product_ids || [], a.location_id);
         else if (p.name === "kroger_add_to_cart") {
           out = await addToCart(env, a.items || [], null);
