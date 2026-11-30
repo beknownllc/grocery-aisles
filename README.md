@@ -13,3 +13,9 @@ Per-store availability lives in `stores.js`. The + button adds your own items: p
 
 ## Smarter nutrition
 Custom items can get nutrition from USDA FoodData Central and Open Food Facts (tap the closest match), or from the label. Results are cached locally. Add a personal USDA key under Lookup settings for higher limits. Fit scores on custom items are estimates (Fit ~N).
+
+## Kroger cart, prices and aisles
+`worker/` is a small Cloudflare Worker that holds the Kroger keys and sign-in. With it set up (see `worker/SETUP.md`), the list screen shows **Send to Kroger cart** when Kroger is the store, foods with a set Kroger product show price, sale price and aisle, and Claude can search Kroger and add to the cart through a custom connector (the Worker's `/mcp/<key>` endpoint). The access key is typed into the app once and stored only on the device.
+
+- `kroger.js`: Worker address and the guide food id -> Kroger product (UPC) map. Unmapped foods are matched by name when sent, and the app lists those guesses.
+- `plans.js`: meal plans shown under "Meal plans" on the list screen (Load / Add). Claude edits this when Daniel changes a plan in chat.
